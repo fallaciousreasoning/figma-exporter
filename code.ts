@@ -104,8 +104,9 @@ const getVariableValue = async (variable: VariableValue, modeId: string, seen: S
     return getVariableValue(mode, modeId, seen)
   }
 
-  if (isColorExpression(variable)) {
-    return resolveColorExpression(variable, modeId, seen)
+  const expression = toColorExpression(variable)
+  if (expression) {
+    return resolveColorExpression(expression, modeId, seen)
   }
 
   return variable
@@ -119,10 +120,21 @@ interface ColorExpression {
   expressionArguments: any[]
 }
 
-const isColorExpression = (value: any): value is ColorExpression =>
-  typeof value === 'object'
-  && value !== null
-  && value.type === 'VARIABLE_EXPRESSION'
+// Newer Figma files store the same "reference X at 50%" as a bare
+// { color, opacity } pair instead of an expression. Folding it into the
+// COMPOSE_COLOR form keeps a single code path for both.
+function toColorExpression(value: any): ColorExpression | null {
+  if (typeof value !== 'object' || value === null) return null
+  if (value.type === 'VARIABLE_EXPRESSION') return value
+  if (!('type' in value) && 'color' in value && 'opacity' in value) {
+    return {
+      type: 'VARIABLE_EXPRESSION',
+      expressionFunction: 'COMPOSE_COLOR',
+      expressionArguments: [value.color, value.opacity]
+    }
+  }
+  return null
+}
 
 // Figma writes "reference X at 50%" as COMPOSE_COLOR(X, 50). That alpha is held
 // nowhere else - not on X, and not on the variable itself - so composing it here
@@ -155,8 +167,9 @@ async function resolveColorExpression({ expressionFunction, expressionArguments 
 // channels it baked in came from whichever mode we happened to resolve. Keeping
 // the referenced colour and the opacity apart lets a consumer rebuild the colour
 // per theme, the same way it does for a plain reference.
-async function describeColorComposition(value: any, modeId: string): Promise<{ variable: Variable, opacity: number, expressionFunction: string } | null> {
-  if (!isColorExpression(value) || value.expressionFunction !== 'COMPOSE_COLOR') return null
+async function describeColorComposition(rawValue: any, modeId: string): Promise<{ variable: Variable, opacity: number, expressionFunction: string } | null> {
+  const value = toColorExpression(rawValue)
+  if (!value || value.expressionFunction !== 'COMPOSE_COLOR') return null
 
   const [colorArgument, opacityArgument] = value.expressionArguments
   const opacity: any = await getVariableValue(opacityArgument, modeId)
